@@ -1,0 +1,9 @@
+[Unit]
+Description=AI File Indexer nightly rescan + prune
+After=ai-file-indexer.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/curl -fsS --max-time 900 -X POST http://127.0.0.1:8517/api/rescan
+TimeoutStartSec=960

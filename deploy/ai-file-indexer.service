@@ -1,0 +1,19 @@
+[Unit]
+Description=AI File Indexer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/avanek/ai-file-indexer
+Environment=INDEX_ROOTS=/mnt/onefive:/mnt/onetb
+Environment=INDEX_DB=/home/avanek/ai-file-indexer/index.db
+Environment=INDEX_STAGING=/home/avanek/ai-file-indexer/staging
+Environment=INDEX_FILE_ROOT=/mnt/onefive
+Environment=PORT=8517
+ExecStart=/usr/bin/python3 /home/avanek/ai-file-indexer/app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

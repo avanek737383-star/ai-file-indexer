@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly AI File Indexer rescan + prune (3:30 AM ET)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+Unit=ai-file-indexer-rescan.service
+
+[Install]
+WantedBy=timers.target
