@@ -1,0 +1,6 @@
+[Unit]
+Description=AI File Indexer FAH folding gate fail-safe resume
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /home/avanek/ai-file-indexer/fah_failsafe.py

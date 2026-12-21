@@ -27,3 +27,13 @@ archive that day; Dan is the only live instance.
   rebuild; 128k files, search/download/upload-gate verified.
 - v1.1.0 (Dec 21, 2026): Dan declared canonical; nightly rescan timer +
   prune of vanished files; Tailscale Serve HTTPS; Service Launcher entry.
+- v1.2.0 (Dec 21 2026): UTF-8 charset in header + meta (Safari mojibake
+  fix: emoji/middots rendered as weird characters); AI-activity folding
+  gate — a search/upload query pauses Dan's FAH GPU folding, each query
+  resets a 5-minute idle timer, then the AI model unloads and folding
+  resumes. Honest state: search is FTS5 keyword on CPU, no GPU model is
+  loaded yet; the unload hook is ready for the semantic upgrade. Only
+  resumes folding the indexer itself paused (manual pause untouched);
+  `ai-file-indexer-fah-failsafe.timer` resumes after the deadline even if
+  the indexer dies. UI shows folding status + resume countdown.
+  xmrig CPU mining is never touched by the gate.

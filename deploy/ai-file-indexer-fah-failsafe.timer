@@ -1,0 +1,10 @@
+[Unit]
+Description=Resume FAH folding if AI indexer idle deadline passed (fail-safe)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
