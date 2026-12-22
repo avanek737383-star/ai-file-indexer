@@ -19,10 +19,10 @@ assert "TRNSFR" not in r[0]["rel"] and r[0]["root"]=="/mnt/onetb"
 assert len(r[0]["locations"])==3
 html=app.UI
 for needle in ["text-align:center","filepick","up.click()","Uploading","upstatus",
-               "dlbtn","aria-label=\"Download ","prefers-color-scheme:light",
+               "dlbtn","matchpct","paused for search","no GPU model loaded yet","aria-label=\"Download ","prefers-color-scheme:light",
                "color-scheme:light dark","name=color-scheme","#1748b5","class=path"]:
     assert needle in html, needle
 for gone in ["Show all","locations</summary>","Keyword search (CPU) for now","copies:",
-             "⬇ Download","copies: ONEFIVE"]:
+             "⬇ Download","· match ","paused for AI","copies: ONEFIVE"]:
     assert gone not in html, gone
 print("tests pass: dedupe 3->1, ONETB primary, download icon button, auto light/dark, centered UI")

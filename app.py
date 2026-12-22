@@ -6,6 +6,10 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.3.4 (Dec 22 2026): match confidence is a large percent immediately
+left of the download button (same visual weight as the button), removed
+from the small metadata line; folding status wording is truthful —
+paused for search, keyword (CPU), no GPU model loaded yet.
 v1.3.3 (Dec 22 2026): download is a classic download-icon button at the
 right of each result (the light-blue text link was unreadable in light
 mode); primary copy/download is ONETB, one ONETB location + size shown;
@@ -33,7 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/media/onefive:/media/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
@@ -312,6 +316,8 @@ input,select{background:#2a2a35;color:#eee;border:1px solid #666}
  width:48px;height:48px;border-radius:12px;background:#6d4bd8;color:#fff;text-decoration:none}
 .dlbtn:hover{background:#7d5be0}.dlbtn:focus-visible{outline:3px solid #9db9ff;outline-offset:2px}
 .dlbtn svg{width:26px;height:26px}
+.matchpct{flex:0 0 auto;font-size:26px;font-weight:700;line-height:1;min-width:66px;text-align:right}
+@media(max-width:560px){.matchpct{font-size:22px;min-width:56px}.dlbtn{width:44px;height:44px}}
 button{background:#6d4bd8;color:#fff;border:0;cursor:pointer}
 button:disabled{opacity:.55;cursor:wait}
 .filepick{display:inline-block;background:#2a2a35;color:#eee;border:1px solid #555;
@@ -344,18 +350,19 @@ const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 let foldDeadline=0;
 async function foldStatus(){try{let f=await fetch('/api/folding').then(r=>r.json());
  foldDeadline=f.paused_by_us?Date.now()+f.resumes_in*1000:0;
- fold.textContent=f.paused_by_us?'⏸️ Folding paused for AI · resumes after 5:00 idle'
-  :(f.fah_paused?'⏸️ Folding paused (not by indexer)':'▶️ Folding running · a query pauses it for AI, resumes after 5 min idle')
-  +' · search is keyword (CPU), no GPU model loaded yet';}catch(e){}}
+ fold.textContent=f.paused_by_us?'⏸️ Folding paused for search · resumes after 5:00 idle'
+  :(f.fah_paused?'⏸️ Folding paused (not by indexer)':'▶️ Folding running · a query pauses it for search, resumes after 5 min idle')
+  +' · keyword search (CPU) — no GPU model loaded yet; semantic is the next phase';}catch(e){}}
 setInterval(()=>{if(foldDeadline){let s=Math.max(0,Math.round((foldDeadline-Date.now())/1000));
- fold.textContent='⏸️ Folding paused for AI · resumes in '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' if idle'
- +' · search is keyword (CPU), no GPU model loaded yet';if(!s)foldStatus();}},1000);
+ fold.textContent='⏸️ Folding paused for search · resumes in '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' if idle'
+ +' · keyword search (CPU) — no GPU model loaded yet; semantic is the next phase';if(!s)foldStatus();}},1000);
 foldStatus();setInterval(foldStatus,15000);
 async function go(){out.innerHTML='<p class="muted center">Searching…</p>';foldStatus();
  let r=await fetch('/api/search?q='+encodeURIComponent(q.value)).then(r=>r.json());
  out.innerHTML=r.results.map(f=>
-  '<div class="card result"><div class=meta><b>'+esc(f.name)+'</b> <span class=muted>'+(f.size/1048576).toFixed(1)+' MB · '+esc(f.folder)+' · match '+Math.round(f.score*100)+'%</span><br><span class=path>'+esc(f.rel)+'</span>'
+  '<div class="card result"><div class=meta><b>'+esc(f.name)+'</b> <span class=muted>'+(f.size/1048576).toFixed(1)+' MB · '+esc(f.folder)+'</span><br><span class=path>'+esc(f.rel)+'</span>'
   +(f.sensitive?'<br><span class=muted>🔒 sensitive folder — download disabled here</span>':'')+'</div>'
+  +'<span class=matchpct aria-label="Match '+Math.round(f.score*100)+' percent">'+Math.round(f.score*100)+'%</span>'
   +(f.sensitive?'':'<a class=dlbtn href="/api/download?id='+f.id+'" download aria-label="Download '+esc(f.name)+'" title="Download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10 5.5 5.5L17.5 10"/><path d="M4 20h16"/></svg></a>')
   +'</div>').join('')||'<p class="muted center">No matches.</p>'}
 function picked(){let f=up.files[0];
