@@ -6,6 +6,9 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.3.2 (Dec 22 2026): results show one file + download only — copy-count/
+locations expandable UI removed per Andrew (redundancy stays behind the
+scenes); keyword-search hint line under the search box removed.
 v1.3.1 (Dec 22 2026): Enter searches; phrase queries with no exact AND match
 fall back to ranked partial (OR) matches instead of "No matches"; keyword-
 search honesty hint under the search box (semantic search is the next phase).
@@ -25,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/media/onefive:/media/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
@@ -246,7 +249,7 @@ def search(q, limit=50):
             ORDER BY rank LIMIT ?""", (or_q, limit*6)).fetchall()
     # Dedupe by file identity (name+size; no content hash in index): the same
     # file mirrored on ONEFIVE+ONETB, or duplicated under another folder, is
-    # redundancy behind the scenes — show ONE result, locations expandable.
+    # redundancy behind the scenes — show ONE result, no locations UI.
     groups, out = {}, []
     for r in rows:
         d = dict(r)
@@ -303,17 +306,14 @@ button:disabled{opacity:.55;cursor:wait}
 #up{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
 #upname{color:#aaa;font-size:14px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #upstatus{text-align:center;margin-top:10px;min-height:1.2em}
-details{margin-top:6px}summary{cursor:pointer;color:#8ab4ff;font-size:13px}
-.loc{font-size:13px;color:#aaa;margin:4px 0 4px 14px;word-break:break-all}
 @media(prefers-color-scheme:light){body{background:#f6f6f8;color:#111}.card{background:#fff}
- .muted,#upname,.loc{color:#555}.filepick{background:#eee;color:#111;border-color:#bbb}}
+ .muted,#upname{color:#555}.filepick{background:#eee;color:#111;border-color:#bbb}}
 </style>
 <h1>🗂️ AI File Indexer <span class=muted>v__V__</span></h1>
 <p class="muted center" id=stats>Loading index…</p><p class="muted center" id=fold>Checking folding status…</p>
 <div class=card><h3>Find a file</h3>
 <div class=row><input id=q size=40 placeholder="e.g. super bass, fishbeck pdf, xp drivers" onkeydown="if(event.key==='Enter')go()">
 <button onclick=go()>Search</button></div>
-<p class="muted center">Keyword search (CPU) for now — semantic “find by meaning” is the next phase. Fewer words = more matches.</p>
 <div id=out></div></div>
 <div class=card><h3>Add a file (auto-sort)</h3>
 <div class=row><label class=filepick for=up id=uplabel>📁 Choose file</label>
@@ -335,11 +335,9 @@ setInterval(()=>{if(foldDeadline){let s=Math.max(0,Math.round((foldDeadline-Date
 foldStatus();setInterval(foldStatus,15000);
 async function go(){out.innerHTML='<p class="muted center">Searching…</p>';foldStatus();
  let r=await fetch('/api/search?q='+encodeURIComponent(q.value)).then(r=>r.json());
- out.innerHTML=r.results.map(f=>{let copies=f.copies>1?f.copies+' copies: '+f.drives.join(' + '):'1 copy: '+f.drives.join(' + ');
-  let locs=f.copies>1?'<details><summary>Show all '+f.copies+' locations</summary>'+f.locations.map(l=>
-   '<div class=loc>💾 '+esc(l.drive)+' · '+esc(l.rel)+(l.sensitive?' 🔒':' · <a href="/api/download?id='+l.id+'">⬇ Download this copy</a>')+'</div>').join('')+'</details>':'';
-  return '<div class=card><b>'+esc(f.name)+'</b> <span class=muted>'+(f.size/1048576).toFixed(1)+' MB · '+esc(f.folder)+' · '+copies+' · match '+Math.round(f.score*100)+'%</span><br><span class=muted>'+esc(f.rel)+'</span><br>'
-  +(f.sensitive?'🔒 sensitive folder — download disabled here':'<a href="/api/download?id='+f.id+'">⬇ Download</a>')+locs+'</div>'}).join('')||'<p class="muted center">No matches.</p>'}
+ out.innerHTML=r.results.map(f=>
+  '<div class=card><b>'+esc(f.name)+'</b> <span class=muted>'+(f.size/1048576).toFixed(1)+' MB · '+esc(f.folder)+' · match '+Math.round(f.score*100)+'%</span><br><span class=muted>'+esc(f.rel)+'</span><br>'
+  +(f.sensitive?'🔒 sensitive folder — download disabled here':'<a href="/api/download?id='+f.id+'">⬇ Download</a>')+'</div>').join('')||'<p class="muted center">No matches.</p>'}
 function picked(){let f=up.files[0];
  upname.textContent=f?f.name+' ('+(f.size/1048576).toFixed(1)+' MB)':'No file selected';
  upstatus.textContent=f?'Ready — tap Upload & classify.':'';}

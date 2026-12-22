@@ -20,4 +20,6 @@ assert len(r[0]["locations"])==3
 html=app.UI
 for needle in ["text-align:center","filepick","up.click()","Uploading","upstatus"]:
     assert needle in html, needle
+for gone in ["Show all","locations</summary>","Keyword search (CPU) for now","copies:"]:
+    assert gone not in html, gone
 print("tests pass: dedupe 3->1, drives, primary copy, centered/styled UI, picker-open upload")
