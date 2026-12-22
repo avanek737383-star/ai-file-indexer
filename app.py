@@ -6,6 +6,11 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.3.3 (Dec 22 2026): download is a classic download-icon button at the
+right of each result (the light-blue text link was unreadable in light
+mode); primary copy/download is ONETB, one ONETB location + size shown;
+auto light/dark via prefers-color-scheme with contrast-checked text,
+links, muted text, inputs and the download button in both themes.
 v1.3.2 (Dec 22 2026): results show one file + download only — copy-count/
 locations expandable UI removed per Andrew (redundancy stays behind the
 scenes); keyword-search hint line under the search box removed.
@@ -28,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/media/onefive:/media/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
@@ -274,8 +279,8 @@ def search(q, limit=50):
             continue
         d["locations"] = [loc]; groups[key] = d; out.append(d)
     for d in out:
-        # Primary copy: prefer ONEFIVE, shortest path, avoid TRNSFR staging trees.
-        d["locations"].sort(key=lambda l: (l["drive"] != "ONEFIVE",
+        # Primary copy: prefer ONETB (the one location shown/downloaded), avoid TRNSFR.
+        d["locations"].sort(key=lambda l: (l["drive"] != "ONETB",
             "trnsfr" in l["rel"].lower(), len(l["rel"])))
         primary = d["locations"][0]
         d["id"], d["root"], d["rel"] = primary["id"], primary["root"], primary["rel"]
@@ -290,14 +295,23 @@ def folders():
     return sorted([p.name for p in base.iterdir() if p.is_dir() and p.name not in SKIP_DIRS]) if base.exists() else []
 
 UI = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=color-scheme content="light dark">
 <title>AI File Indexer</title></head><body><style>
-*{box-sizing:border-box}body{font-family:system-ui;max-width:900px;margin:auto;padding:16px;background:#111;color:#eee}
+:root{color-scheme:light dark}*{box-sizing:border-box}body{font-family:system-ui;max-width:900px;margin:auto;padding:16px;background:#111;color:#eee}
 h1{text-align:center} .center{text-align:center} .card{background:#1d1d24;padding:14px;border-radius:14px;margin:10px 0}
 .card h3{text-align:center;margin-top:4px}
 input,select,button{font-size:16px;padding:10px;border-radius:10px}
 .row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center}
 .row input[type=text],.row input:not([type]){flex:1 1 260px;max-width:520px}
-a{color:#8ab4ff}.muted{color:#aaa;font-size:13px}
+a{color:#9db9ff}.muted{color:#b8b8c2;font-size:13px}
+input,select{background:#2a2a35;color:#eee;border:1px solid #666}
+.result{display:flex;align-items:center;gap:12px}
+.result .meta{flex:1;min-width:0;overflow-wrap:anywhere}
+.path{color:#d6d6de;font-size:13px}
+.dlbtn{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
+ width:48px;height:48px;border-radius:12px;background:#6d4bd8;color:#fff;text-decoration:none}
+.dlbtn:hover{background:#7d5be0}.dlbtn:focus-visible{outline:3px solid #9db9ff;outline-offset:2px}
+.dlbtn svg{width:26px;height:26px}
 button{background:#6d4bd8;color:#fff;border:0;cursor:pointer}
 button:disabled{opacity:.55;cursor:wait}
 .filepick{display:inline-block;background:#2a2a35;color:#eee;border:1px solid #555;
@@ -307,7 +321,11 @@ button:disabled{opacity:.55;cursor:wait}
 #upname{color:#aaa;font-size:14px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #upstatus{text-align:center;margin-top:10px;min-height:1.2em}
 @media(prefers-color-scheme:light){body{background:#f6f6f8;color:#111}.card{background:#fff}
- .muted,#upname{color:#555}.filepick{background:#eee;color:#111;border-color:#bbb}}
+ .muted,#upname{color:#444}.path{color:#333}a{color:#1748b5}
+ input,select{background:#fff;color:#111;border-color:#888}
+ .filepick{background:#eee;color:#111;border-color:#999}
+ .dlbtn{background:#5b3dc4;color:#fff}.dlbtn:hover{background:#6d4bd8}
+ .dlbtn:focus-visible{outline-color:#1748b5}}
 </style>
 <h1>🗂️ AI File Indexer <span class=muted>v__V__</span></h1>
 <p class="muted center" id=stats>Loading index…</p><p class="muted center" id=fold>Checking folding status…</p>
@@ -336,8 +354,10 @@ foldStatus();setInterval(foldStatus,15000);
 async function go(){out.innerHTML='<p class="muted center">Searching…</p>';foldStatus();
  let r=await fetch('/api/search?q='+encodeURIComponent(q.value)).then(r=>r.json());
  out.innerHTML=r.results.map(f=>
-  '<div class=card><b>'+esc(f.name)+'</b> <span class=muted>'+(f.size/1048576).toFixed(1)+' MB · '+esc(f.folder)+' · match '+Math.round(f.score*100)+'%</span><br><span class=muted>'+esc(f.rel)+'</span><br>'
-  +(f.sensitive?'🔒 sensitive folder — download disabled here':'<a href="/api/download?id='+f.id+'">⬇ Download</a>')+'</div>').join('')||'<p class="muted center">No matches.</p>'}
+  '<div class="card result"><div class=meta><b>'+esc(f.name)+'</b> <span class=muted>'+(f.size/1048576).toFixed(1)+' MB · '+esc(f.folder)+' · match '+Math.round(f.score*100)+'%</span><br><span class=path>'+esc(f.rel)+'</span>'
+  +(f.sensitive?'<br><span class=muted>🔒 sensitive folder — download disabled here</span>':'')+'</div>'
+  +(f.sensitive?'':'<a class=dlbtn href="/api/download?id='+f.id+'" download aria-label="Download '+esc(f.name)+'" title="Download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10 5.5 5.5L17.5 10"/><path d="M4 20h16"/></svg></a>')
+  +'</div>').join('')||'<p class="muted center">No matches.</p>'}
 function picked(){let f=up.files[0];
  upname.textContent=f?f.name+' ('+(f.size/1048576).toFixed(1)+' MB)':'No file selected';
  upstatus.textContent=f?'Ready — tap Upload & classify.':'';}
