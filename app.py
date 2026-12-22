@@ -6,6 +6,11 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.4.0 (Dec 22 2026): classify-before-upload — filename proposal shown and
+confirmed before any bytes move, then XHR upload with real percent/MB/
+speed/ETA progress streamed to disk; upload activity holds the folding
+idle timer (no countdown mid-upload, stable status); search/index scope
+is ONETB only (ONEFIVE no longer searched), uploads file to ONETB.
 v1.3.4 (Dec 22 2026): match confidence is a large percent immediately
 left of the download button (same visual weight as the button), removed
 from the small metadata line; folding status wording is truthful —
@@ -37,8 +42,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.3.4"
-ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/media/onefive:/media/onetb").split(":") if p]
+VERSION = "1.4.0"
+ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/mnt/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
 FILE_ROOT = os.environ.get("INDEX_FILE_ROOT", ROOTS[0] if ROOTS else ".")
@@ -57,7 +62,7 @@ AI_IDLE_SECONDS = int(os.environ.get("INDEX_AI_IDLE_SECONDS", "300"))
 GATE_STATE = Path(os.environ.get("INDEX_GATE_STATE",
                                  str(Path(__file__).parent / "fah-gate-state.json")))
 _gate_lock = threading.Lock()
-_gate = {"paused_by_us": False, "deadline": 0, "last_query": 0,
+_gate = {"paused_by_us": False, "deadline": 0, "last_query": 0, "active_uploads": 0,
          "fah_paused": None, "note": "folding", "probed": 0}
 
 def _fahctl(*args, timeout=15):
@@ -109,12 +114,28 @@ def gate_query():
                          else "folding already paused (not by indexer)")
         _gate_save()
 
+def gate_upload_start():
+    gate_query()
+    with _gate_lock: _gate["active_uploads"] += 1
+
+def gate_upload_activity():
+    with _gate_lock:
+        _gate["last_query"] = time.time()
+        _gate["deadline"] = time.time() + AI_IDLE_SECONDS
+
+def gate_upload_end():
+    with _gate_lock:
+        _gate["active_uploads"] = max(0, _gate["active_uploads"] - 1)
+        _gate["last_query"] = time.time()
+        _gate["deadline"] = time.time() + AI_IDLE_SECONDS
+
 def gate_tick():
     """Background: after AI_IDLE_SECONDS of inactivity, unload + resume."""
     while True:
         time.sleep(2)
         with _gate_lock:
             if (_gate["paused_by_us"] and _gate["deadline"]
+                    and not _gate["active_uploads"]
                     and time.time() >= _gate["deadline"]):
                 unload_ai_model()
                 _fahctl("fold")
@@ -131,10 +152,11 @@ def gate_status():
             _gate["probed"] = time.time()
             _gate["fah_paused"] = fah_paused()
         left = max(0, int(_gate["deadline"] - time.time())) \
-            if _gate["paused_by_us"] and _gate["deadline"] else 0
+            if _gate["paused_by_us"] and _gate["deadline"] and not _gate["active_uploads"] else 0
         return {"gate": FAH_GATE, "paused_by_us": _gate["paused_by_us"],
                 "fah_paused": _gate["fah_paused"], "resumes_in": left,
                 "idle_seconds": AI_IDLE_SECONDS, "note": _gate["note"],
+                "active_uploads": _gate["active_uploads"],
                 "model_loaded": False,
                 "search": "FTS5 keyword (CPU) — no GPU model loaded yet"}
 
@@ -228,6 +250,10 @@ def scan(roots=ROOTS, limit=None):
                 if (root, r["rel"]) not in seen]
             pruned += len(stale)
             c.executemany("DELETE FROM files WHERE id=?", [(i,) for i in stale])
+    if not limit and scanned:
+        ph = ",".join("?" * len(scanned))
+        cur = c.execute(f"DELETE FROM files WHERE root NOT IN ({ph})", scanned)
+        pruned += cur.rowcount
     c.execute("INSERT INTO files_fts(files_fts) VALUES('rebuild')")
     c.execute("INSERT OR REPLACE INTO meta VALUES('indexed_at',?)", (str(time.time()),))
     c.execute("INSERT OR REPLACE INTO meta VALUES('count',?)", (str(n),))
@@ -248,6 +274,7 @@ def search(q, limit=50):
     fts_q = " AND ".join(f'"{t}"*' for t in terms) + ' OR "' + "".join(terms) + '*"'
     rows = c.execute("""SELECT f.*, bm25(files_fts) rank FROM files_fts
         JOIN files f ON f.id=files_fts.rowid WHERE files_fts MATCH ?
+        AND f.root LIKE '%onetb%'
         ORDER BY rank LIMIT ?""", (fts_q, limit*6)).fetchall()
     if not rows and len(terms) > 1:
         # Phrase like "the cool swing jazz song": no file contains every
@@ -255,6 +282,7 @@ def search(q, limit=50):
         or_q = " OR ".join(f'"{t}"*' for t in terms)
         rows = c.execute("""SELECT f.*, bm25(files_fts) rank FROM files_fts
             JOIN files f ON f.id=files_fts.rowid WHERE files_fts MATCH ?
+            AND f.root LIKE '%onetb%'
             ORDER BY rank LIMIT ?""", (or_q, limit*6)).fetchall()
     # Dedupe by file identity (name+size; no content hash in index): the same
     # file mirrored on ONEFIVE+ONETB, or duplicated under another folder, is
@@ -326,6 +354,8 @@ button:disabled{opacity:.55;cursor:wait}
 #up{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
 #upname{color:#aaa;font-size:14px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #upstatus{text-align:center;margin-top:10px;min-height:1.2em}
+#upbarwrap{display:none;height:18px;background:#2a2a35;border-radius:9px;overflow:hidden;margin:10px auto;max-width:520px}
+#upbar{height:100%;width:0;background:#6d4bd8;transition:width .2s}
 @media(prefers-color-scheme:light){body{background:#f6f6f8;color:#111}.card{background:#fff}
  .muted,#upname{color:#444}.path{color:#333}a{color:#1748b5}
  input,select{background:#fff;color:#111;border-color:#888}
@@ -342,15 +372,16 @@ button:disabled{opacity:.55;cursor:wait}
 <div class=card><h3>Add a file (auto-sort)</h3>
 <div class=row><label class=filepick for=up id=uplabel>📁 Choose file</label>
 <input type=file id=up onchange=picked()><span id=upname>No file selected</span>
-<button id=upbtn onclick=upload()>Upload &amp; classify</button></div>
-<p class=muted id=upstatus></p><div id=gate></div></div>
+<button id=upbtn onclick=classifyFirst()>Classify &amp; upload</button></div>
+<p class=muted id=upstatus></p><div id=upbarwrap><div id=upbar></div></div><div id=gate></div></div>
 <script>
 fetch('/api/stats').then(r=>r.json()).then(s=>stats.textContent=s.count.toLocaleString()+' files indexed · '+s.roots.join(' + '));
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let foldDeadline=0;
 async function foldStatus(){try{let f=await fetch('/api/folding').then(r=>r.json());
- foldDeadline=f.paused_by_us?Date.now()+f.resumes_in*1000:0;
- fold.textContent=f.paused_by_us?'⏸️ Folding paused for search · resumes after 5:00 idle'
+ foldDeadline=(f.paused_by_us&&!f.active_uploads)?Date.now()+f.resumes_in*1000:0;
+ fold.textContent=f.active_uploads?'⏸️ Folding paused — upload in progress (idle timer held)'
+  :f.paused_by_us?'⏸️ Folding paused for search · resumes after 5:00 idle'
   :(f.fah_paused?'⏸️ Folding paused (not by indexer)':'▶️ Folding running · a query pauses it for search, resumes after 5 min idle')
   +' · keyword search (CPU) — no GPU model loaded yet; semantic is the next phase';}catch(e){}}
 setInterval(()=>{if(foldDeadline){let s=Math.max(0,Math.round((foldDeadline-Date.now())/1000));
@@ -365,31 +396,59 @@ async function go(){out.innerHTML='<p class="muted center">Searching…</p>';fol
   +'<span class=matchpct aria-label="Match '+Math.round(f.score*100)+' percent">'+Math.round(f.score*100)+'%</span>'
   +(f.sensitive?'':'<a class=dlbtn href="/api/download?id='+f.id+'" download aria-label="Download '+esc(f.name)+'" title="Download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10 5.5 5.5L17.5 10"/><path d="M4 20h16"/></svg></a>')
   +'</div>').join('')||'<p class="muted center">No matches.</p>'}
-function picked(){let f=up.files[0];
+let proposal=null;
+function picked(){let f=up.files[0];proposal=null;gate.innerHTML='';upbarwrap.style.display='none';
  upname.textContent=f?f.name+' ('+(f.size/1048576).toFixed(1)+' MB)':'No file selected';
- upstatus.textContent=f?'Ready — tap Upload & classify.':'';}
-async function upload(){let f=up.files[0];
+ upstatus.textContent=f?'Classifying by filename before upload…':'';
+ if(f)classifyFirst();}
+async function classifyFirst(){let f=up.files[0];
  if(!f){upstatus.textContent='Pick a file first — opening the file picker…';up.click();return;}
- upbtn.disabled=true;gate.innerHTML='';
- upstatus.textContent='⏳ Uploading '+f.name+' and classifying…';foldStatus();
- try{let fd=new FormData();fd.append('file',f);
-  let r=await fetch('/api/upload',{method:'POST',body:fd});
-  let j=await r.json();
-  if(!r.ok||j.error)throw new Error(j.error||('upload failed ('+r.status+')'));
-  upstatus.textContent='✅ Uploaded — here is where I think it belongs:';
-  showGate(j);
- }catch(e){upstatus.textContent='⚠️ Upload failed: '+e.message+' — try again.';}
- finally{upbtn.disabled=false;}}
-function showGate(r){gate.innerHTML=`<div class=card>🤔 I think <b>${esc(r.name)}</b> belongs in <b>${esc(r.proposed)}</b>
- <span class=muted>(${esc(r.why)}, ${Math.round(r.confidence*100)}% confident)</span><br><br>
- <div class=row><button onclick="confirm(${r.id},'${r.proposed}')">✅ OK, file it there</button>
- <select id=pick>${r.folders.map(f=>`<option ${f==r.proposed?'selected':''}>${esc(f)}</option>`).join('')}</select>
- <button onclick="confirm(${r.id},pick.value)">File in selected folder</button></div></div>`}
-async function confirm(id,folder){gate.innerHTML='<p class="muted center">Filing…</p>';
- let r=await fetch('/api/confirm',{method:'POST',headers:{'Content-Type':'application/json'},
- body:JSON.stringify({id,folder})}).then(r=>r.json());
- gate.innerHTML='<div class=card>'+(r.ok?'✅ Filed to '+esc(r.filed_to):'⚠️ '+esc(r.error))+'</div>';
- if(r.ok){up.value='';picked();upstatus.textContent='';}}
+ upstatus.textContent='Classifying '+f.name+' by filename (nothing uploaded yet)…';foldStatus();
+ try{let j=await fetch('/api/classify?name='+encodeURIComponent(f.name)+'&size='+f.size).then(r=>r.json());
+  proposal=j;upstatus.textContent='Here is where I think it belongs — confirm before upload:';
+  gate.innerHTML=`<div class=card>🤔 <b>${esc(f.name)}</b> → <b>${esc(j.proposed)}</b>
+  <span class=muted>(${esc(j.why)}, ${Math.round(j.confidence*100)}% confident, ONETB)</span><br><br>
+  <div class=row><button onclick="uploadTo('${j.proposed}')">✅ OK, upload there</button>
+  <select id=pick>${j.folders.map(x=>`<option ${x==j.proposed?'selected':''}>${esc(x)}</option>`).join('')}</select>
+  <button onclick="uploadTo(pick.value)">Upload to selected folder</button>
+  <button onclick="cancelProposal()">✖ Cancel — wrong file / don't upload</button></div></div>`;
+ }catch(e){upstatus.textContent='⚠️ Classify failed: '+e.message;}}
+function cancelProposal(){proposal=null;gate.innerHTML='';up.value='';
+ upname.textContent='No file selected';upstatus.textContent='Cancelled — nothing was uploaded.';}
+let activeXhr=null;
+function cancelUpload(){if(activeXhr)activeXhr.abort();}
+function uploadTo(folder){let f=up.files[0];if(!f)return;
+ upbtn.disabled=true;gate.innerHTML='';upbarwrap.style.display='block';upbar.style.width='0%';
+ let t0=Date.now(),lastT=t0,lastB=0;
+ let xhr=new XMLHttpRequest();activeXhr=xhr;
+ gate.innerHTML='<div class=row><button onclick=cancelUpload()>✖ Cancel upload</button></div>';
+ xhr.open('POST','/api/upload?name='+encodeURIComponent(f.name)+'&folder='+encodeURIComponent(folder));
+ xhr.upload.onprogress=e=>{if(!e.lengthComputable)return;
+  let pct=Math.round(e.loaded/e.total*100),now=Date.now();
+  let speed=(e.loaded-lastB)/Math.max(1,(now-lastT)/1000);lastB=e.loaded;lastT=now;
+  let eta=speed>0?Math.round((e.total-e.loaded)/speed):0;
+  upbar.style.width=pct+'%';
+  upstatus.textContent='⬆️ Uploading '+f.name+': '+pct+'% · '+(e.loaded/1048576).toFixed(1)+' / '+(e.total/1048576).toFixed(1)+' MB'
+   +(speed>0?' · '+(speed/1048576).toFixed(1)+' MB/s · ~'+eta+'s left':'');};
+ xhr.onload=()=>{upbtn.disabled=false;if(xhr.status)gate.innerHTML='';foldStatus();
+  try{let j=JSON.parse(xhr.responseText);
+   if(xhr.status>=200&&xhr.status<300&&j.ok){upbar.style.width='100%';activeXhr=null;
+    upstatus.textContent='✅ Uploaded and filed to '+j.filed_to;
+    gate.innerHTML='<div class=row><button onclick="undoUpload('+j.id+')">↩ Undo — delete that file</button></div>';
+    up.value='';upname.textContent='No file selected';}
+   else throw new Error(j.error||('upload failed ('+xhr.status+')'));
+  }catch(e){upstatus.textContent='⚠️ Upload failed: '+e.message+' — nothing filed, try again.';}};
+ xhr.onerror=()=>{upbtn.disabled=false;activeXhr=null;gate.innerHTML='';upstatus.textContent='⚠️ Upload failed (network) — nothing filed, partial removed.';foldStatus();};
+ xhr.onabort=()=>{upbtn.disabled=false;activeXhr=null;gate.innerHTML='';upbarwrap.style.display='none';
+  upstatus.textContent='✖ Upload cancelled — partial file removed server-side, nothing filed.';foldStatus();};
+ xhr.ontimeout=()=>{upbtn.disabled=false;upstatus.textContent='⚠️ Upload timed out — nothing filed, try again.';foldStatus();};
+ upstatus.textContent='⬆️ Uploading '+f.name+': 0%';foldStatus();
+ xhr.send(f);}
+async function undoUpload(id){gate.innerHTML='<p class="muted center">Removing…</p>';
+ let j=await fetch('/api/undo',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({id})}).then(r=>r.json());
+ gate.innerHTML='';upbarwrap.style.display='none';
+ upstatus.textContent=j.ok?'↩ Undone — deleted '+j.removed:'⚠️ Undo failed: '+j.error;}
 </script></body></html>"""
 
 class H(BaseHTTPRequestHandler):
@@ -403,8 +462,15 @@ class H(BaseHTTPRequestHandler):
             b = UI.replace("__V__", VERSION).encode("utf-8"); self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", len(b)); self.end_headers(); self.wfile.write(b)
         elif u.path == "/api/stats":
-            c = init_db(); row = c.execute("SELECT COUNT(*) n FROM files").fetchone()
-            self.send_json({"count": row["n"], "roots": ROOTS, "version": VERSION,
+            c = init_db(); row = c.execute("SELECT COUNT(*) n FROM files WHERE root LIKE '%onetb%'").fetchone()
+            self.send_json({"count": row["n"], "roots": ["ONETB"], "version": VERSION,
+                            "folding": gate_status()})
+        elif u.path == "/api/classify":
+            name = Path(qs.get("name", [""])[0]).name
+            if name: gate_query()
+            folder, why, conf = classify(name)
+            self.send_json({"name": name, "proposed": folder, "why": why,
+                            "confidence": conf, "folders": folders(),
                             "folding": gate_status()})
         elif u.path == "/api/folding":
             self.send_json(gate_status())
@@ -427,20 +493,41 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         if u.path == "/api/upload":
-            gate_query()
-            length = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(length)
-            m = re.search(rb'filename="([^"]+)"', body)
-            if not m: return self.send_json({"error": "no file"}, 400)
-            name = Path(m.group(1).decode("utf-8", errors="replace")).name
-            start = body.find(b"\r\n\r\n", m.start()) + 4
-            end = body.rfind(b"\r\n--")
-            STAGING.mkdir(parents=True, exist_ok=True)
-            staged = STAGING / f"{int(time.time())}-{name}"; staged.write_bytes(body[start:end])
-            folder, why, conf = classify(name)
-            c = init_db(); cur = c.execute("INSERT INTO uploads(name,staged,proposed,why,confidence,ts) VALUES(?,?,?,?,?,?)",
-                (name, str(staged), folder, why, conf, time.time())); c.commit()
-            self.send_json({"id": cur.lastrowid, "name": name, "proposed": folder, "why": why,
-                            "confidence": conf, "folders": folders()})
+            qs2 = parse_qs(u.query)
+            name = Path(qs2.get("name", [""])[0]).name
+            folder = qs2.get("folder", [""])[0]
+            length = int(self.headers.get("Content-Length", 0))
+            if not name or not folder:
+                return self.send_json({"ok": False, "error": "name and confirmed folder required"}, 400)
+            if folder.split("/")[0] not in folders():
+                return self.send_json({"ok": False, "error": "unknown folder"}, 400)
+            gate_upload_start()
+            try:
+                STAGING.mkdir(parents=True, exist_ok=True)
+                staged = STAGING / f"{int(time.time())}-{name}"
+                remaining = length
+                with open(staged, "wb") as fh:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1024*256, remaining))
+                        if not chunk: raise IOError("upload truncated")
+                        fh.write(chunk); remaining -= len(chunk)
+                        gate_upload_activity()
+                folder_c, why, conf = classify(name)
+                dest_dir = Path(FILE_ROOT) / folder; dest_dir.mkdir(parents=True, exist_ok=True)
+                dest = dest_dir / name
+                if dest.exists(): dest = dest_dir / f"{dest.stem}-{int(time.time())}{dest.suffix}"
+                shutil.move(str(staged), dest)
+                c = init_db(); cur = c.execute("INSERT INTO uploads(name,staged,proposed,why,confidence,status,filed_to,ts) VALUES(?,?,?,?,?,'filed',?,?)",
+                    (name, str(staged), folder, why, conf, str(dest), time.time())); c.commit()
+                self.send_json({"ok": True, "id": cur.lastrowid, "filed_to": str(dest), "bytes": length})
+            except Exception as e:
+                try:
+                    if 'staged' in dir() and staged.exists(): staged.unlink()
+                except Exception: pass
+                try: self.send_json({"ok": False, "error": str(e), "partial_removed": True}, 500)
+                except Exception: pass
+            finally:
+                gate_upload_end()
         elif u.path == "/api/confirm":
             data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
             c = init_db(); r = c.execute("SELECT * FROM uploads WHERE id=? AND status='pending'", (data.get("id"),)).fetchone()
@@ -454,6 +541,16 @@ class H(BaseHTTPRequestHandler):
             shutil.move(r["staged"], dest)
             c.execute("UPDATE uploads SET status='filed', filed_to=? WHERE id=?", (str(dest), r["id"])); c.commit()
             self.send_json({"ok": True, "filed_to": str(dest)})
+        elif u.path == "/api/undo":
+            data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            c = init_db(); r = c.execute("SELECT * FROM uploads WHERE id=? AND status='filed'", (data.get("id"),)).fetchone()
+            if not r: return self.send_json({"ok": False, "error": "upload not found or already undone"})
+            dest = Path(r["filed_to"])
+            if not str(dest.resolve()).startswith(str(Path(FILE_ROOT).resolve())):
+                return self.send_json({"ok": False, "error": "refusing path outside ONETB"})
+            if dest.is_file(): dest.unlink()
+            c.execute("UPDATE uploads SET status='undone' WHERE id=?", (r["id"],)); c.commit()
+            self.send_json({"ok": True, "removed": str(dest)})
         elif u.path == "/api/rescan":
             self.send_json(scan())
         else: self.send_json({"error": "nope"}, 404)
