@@ -6,6 +6,9 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.3.1 (Dec 22 2026): Enter searches; phrase queries with no exact AND match
+fall back to ranked partial (OR) matches instead of "No matches"; keyword-
+search honesty hint under the search box (semantic search is the next phase).
 v1.3.0 (Dec 22 2026): search results dedupe by file identity (name+size) across
 drives/paths — one result, copy locations expandable; centered layout; styled
 file picker; Upload & classify opens the picker when nothing is selected and
@@ -22,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/media/onefive:/media/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
@@ -234,6 +237,13 @@ def search(q, limit=50):
     rows = c.execute("""SELECT f.*, bm25(files_fts) rank FROM files_fts
         JOIN files f ON f.id=files_fts.rowid WHERE files_fts MATCH ?
         ORDER BY rank LIMIT ?""", (fts_q, limit*6)).fetchall()
+    if not rows and len(terms) > 1:
+        # Phrase like "the cool swing jazz song": no file contains every
+        # word. Fall back to any-word matches, ranked by term coverage.
+        or_q = " OR ".join(f'"{t}"*' for t in terms)
+        rows = c.execute("""SELECT f.*, bm25(files_fts) rank FROM files_fts
+            JOIN files f ON f.id=files_fts.rowid WHERE files_fts MATCH ?
+            ORDER BY rank LIMIT ?""", (or_q, limit*6)).fetchall()
     # Dedupe by file identity (name+size; no content hash in index): the same
     # file mirrored on ONEFIVE+ONETB, or duplicated under another folder, is
     # redundancy behind the scenes — show ONE result, locations expandable.
@@ -302,7 +312,9 @@ details{margin-top:6px}summary{cursor:pointer;color:#8ab4ff;font-size:13px}
 <p class="muted center" id=stats>Loading index…</p><p class="muted center" id=fold>Checking folding status…</p>
 <div class=card><h3>Find a file</h3>
 <div class=row><input id=q size=40 placeholder="e.g. super bass, fishbeck pdf, xp drivers" onkeydown="if(event.key==='Enter')go()">
-<button onclick=go()>Search</button></div><div id=out></div></div>
+<button onclick=go()>Search</button></div>
+<p class="muted center">Keyword search (CPU) for now — semantic “find by meaning” is the next phase. Fewer words = more matches.</p>
+<div id=out></div></div>
 <div class=card><h3>Add a file (auto-sort)</h3>
 <div class=row><label class=filepick for=up id=uplabel>📁 Choose file</label>
 <input type=file id=up onchange=picked()><span id=upname>No file selected</span>
