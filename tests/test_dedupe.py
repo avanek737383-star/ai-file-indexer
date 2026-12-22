@@ -1,0 +1,23 @@
+import os, sys, tempfile, pathlib
+os.environ["INDEX_DB"]=tempfile.mktemp(suffix=".db")
+os.environ["INDEX_FAH_GATE"]="0"
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
+import app
+c=app.init_db()
+rows=[("/mnt/onefive","00. Music/PVIII - S/07 Superbass.m4a","07 Superbass.m4a",6600000),
+("/mnt/onetb","00. Music/PVIII - S/07 Superbass.m4a","07 Superbass.m4a",6600000),
+("/mnt/onefive","00. Music/PVIII - S/TRNSFR/07 Superbass.m4a","07 Superbass.m4a",6630000),
+("/mnt/onefive","00. Music/Other Song.m4a","Other Song.m4a",100)]
+for root,rel,name,size in rows:
+    c.execute("INSERT INTO files(root,rel,name,ext,size,mtime,folder,sensitive) VALUES(?,?,?,?,?,0,?,0)",
+              (root,rel,name,".m4a",size,rel.split("/")[0]))
+c.execute("INSERT INTO files_fts(files_fts) VALUES('rebuild')"); c.commit()
+r=app.search("Super bass")
+assert len(r)==1, r
+assert r[0]["copies"]==3 and r[0]["drives"]==["ONEFIVE","ONETB"], r[0]
+assert "TRNSFR" not in r[0]["rel"] and r[0]["root"]=="/mnt/onefive"
+assert len(r[0]["locations"])==3
+html=app.UI
+for needle in ["text-align:center","filepick","up.click()","Uploading","upstatus"]:
+    assert needle in html, needle
+print("tests pass: dedupe 3->1, drives, primary copy, centered/styled UI, picker-open upload")

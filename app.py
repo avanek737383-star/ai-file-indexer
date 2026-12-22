@@ -6,6 +6,10 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.3.0 (Dec 22 2026): search results dedupe by file identity (name+size) across
+drives/paths — one result, copy locations expandable; centered layout; styled
+file picker; Upload & classify opens the picker when nothing is selected and
+shows progress/status instead of silently doing nothing.
 v1.2.0 (Dec 21 2026): UTF-8 charset everywhere (Safari mojibake fix) and the
 AI-activity folding gate — a search/upload query pauses Dan's FAH GPU folding,
 each query resets a 5-minute idle timer, then any AI model unloads (none is
@@ -18,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/media/onefive:/media/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
@@ -216,6 +220,12 @@ def scan(roots=ROOTS, limit=None):
     c.commit(); c.close()
     return {"indexed": n, "pruned": pruned, "seconds": round(time.time()-t0, 1)}
 
+def _drive_label(root):
+    r = str(root).lower()
+    if "onefive" in r: return "ONEFIVE"
+    if "onetb" in r: return "ONETB"
+    return Path(root).name.upper() or str(root)
+
 def search(q, limit=50):
     c = init_db()
     terms = [t for t in re.findall(r"[A-Za-z0-9]+", q.lower()) if len(t) > 1]
@@ -223,17 +233,42 @@ def search(q, limit=50):
     fts_q = " AND ".join(f'"{t}"*' for t in terms) + ' OR "' + "".join(terms) + '*"'
     rows = c.execute("""SELECT f.*, bm25(files_fts) rank FROM files_fts
         JOIN files f ON f.id=files_fts.rowid WHERE files_fts MATCH ?
-        ORDER BY rank LIMIT ?""", (fts_q, limit*3)).fetchall()
-    # dedupe same rel across drives, prefer ONEFIVE; score by term coverage
-    seen, out = {}, []
+        ORDER BY rank LIMIT ?""", (fts_q, limit*6)).fetchall()
+    # Dedupe by file identity (name+size; no content hash in index): the same
+    # file mirrored on ONEFIVE+ONETB, or duplicated under another folder, is
+    # redundancy behind the scenes — show ONE result, locations expandable.
+    groups, out = {}, []
     for r in rows:
-        d = dict(r); key = d["rel"].lower()
+        d = dict(r)
+        # Identity: same name + size within 2% (mirrored copies can differ a
+        # hair from metadata rewrites — e.g. Superbass 6,618,750 vs 6,651,697).
+        key = None
+        for k in groups:
+            if k[0] == d["name"].lower() and abs(k[1] - d["size"]) <= max(1048576, 0.02 * max(k[1], d["size"])):
+                key = k; break
+        if key is None:
+            key = (d["name"].lower(), d["size"])
         hits = sum(t in (d["name"]+" "+d["rel"]).lower() for t in terms)
         phrase = " ".join(terms) in d["name"].lower().replace("_"," ").replace("-"," ")
         d["score"] = round(min(1.0, hits/len(terms) + (0.5 if phrase else 0)), 2)
-        if key in seen:
-            seen[key]["copies"] += 1; continue
-        d["copies"] = 1; seen[key] = d; out.append(d)
+        loc = {"id": d["id"], "root": d["root"], "drive": _drive_label(d["root"]),
+               "rel": d["rel"], "sensitive": d["sensitive"]}
+        if key in groups:
+            g = groups[key]
+            if all((l["root"], l["rel"]) != (loc["root"], loc["rel"]) for l in g["locations"]):
+                g["locations"].append(loc)
+            g["score"] = max(g["score"], d["score"])
+            continue
+        d["locations"] = [loc]; groups[key] = d; out.append(d)
+    for d in out:
+        # Primary copy: prefer ONEFIVE, shortest path, avoid TRNSFR staging trees.
+        d["locations"].sort(key=lambda l: (l["drive"] != "ONEFIVE",
+            "trnsfr" in l["rel"].lower(), len(l["rel"])))
+        primary = d["locations"][0]
+        d["id"], d["root"], d["rel"] = primary["id"], primary["root"], primary["rel"]
+        d["sensitive"] = primary["sensitive"]
+        d["copies"] = len(d["locations"])
+        d["drives"] = sorted({l["drive"] for l in d["locations"]})
     out.sort(key=lambda d: (-d["score"], d["rank"]))
     return out[:limit]
 
@@ -242,16 +277,39 @@ def folders():
     return sorted([p.name for p in base.iterdir() if p.is_dir() and p.name not in SKIP_DIRS]) if base.exists() else []
 
 UI = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name=viewport content="width=device-width,initial-scale=1">
-<title>AI File Indexer</title></head><body><style>body{font-family:system-ui;max-width:900px;margin:auto;padding:16px;background:#111;color:#eee}
-input,select,button{font-size:16px;padding:10px;border-radius:10px} .card{background:#1d1d24;padding:14px;border-radius:14px;margin:10px 0}
-a{color:#8ab4ff} .muted{color:#aaa;font-size:13px} button{background:#6d4bd8;color:#fff;border:0}</style>
-<h1>🗂️ AI File Indexer <span class=muted>v__V__</span></h1><p class=muted id=stats>Loading index…</p><p class=muted id=fold>Checking folding status…</p>
-<div class=card><h3>Find a file</h3><input id=q size=40 placeholder="e.g. super bass, fishbeck pdf, xp drivers">
-<button onclick=go()>Search</button><div id=out></div></div>
-<div class=card><h3>Add a file (auto-sort)</h3><input type=file id=up>
-<button onclick=upload()>Upload &amp; classify</button><div id=gate></div></div>
+<title>AI File Indexer</title></head><body><style>
+*{box-sizing:border-box}body{font-family:system-ui;max-width:900px;margin:auto;padding:16px;background:#111;color:#eee}
+h1{text-align:center} .center{text-align:center} .card{background:#1d1d24;padding:14px;border-radius:14px;margin:10px 0}
+.card h3{text-align:center;margin-top:4px}
+input,select,button{font-size:16px;padding:10px;border-radius:10px}
+.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center}
+.row input[type=text],.row input:not([type]){flex:1 1 260px;max-width:520px}
+a{color:#8ab4ff}.muted{color:#aaa;font-size:13px}
+button{background:#6d4bd8;color:#fff;border:0;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}
+.filepick{display:inline-block;background:#2a2a35;color:#eee;border:1px solid #555;
+ padding:10px 14px;border-radius:10px;cursor:pointer;font-size:16px}
+.filepick:hover{border-color:#8ab4ff}
+#up{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+#upname{color:#aaa;font-size:14px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#upstatus{text-align:center;margin-top:10px;min-height:1.2em}
+details{margin-top:6px}summary{cursor:pointer;color:#8ab4ff;font-size:13px}
+.loc{font-size:13px;color:#aaa;margin:4px 0 4px 14px;word-break:break-all}
+@media(prefers-color-scheme:light){body{background:#f6f6f8;color:#111}.card{background:#fff}
+ .muted,#upname,.loc{color:#555}.filepick{background:#eee;color:#111;border-color:#bbb}}
+</style>
+<h1>🗂️ AI File Indexer <span class=muted>v__V__</span></h1>
+<p class="muted center" id=stats>Loading index…</p><p class="muted center" id=fold>Checking folding status…</p>
+<div class=card><h3>Find a file</h3>
+<div class=row><input id=q size=40 placeholder="e.g. super bass, fishbeck pdf, xp drivers" onkeydown="if(event.key==='Enter')go()">
+<button onclick=go()>Search</button></div><div id=out></div></div>
+<div class=card><h3>Add a file (auto-sort)</h3>
+<div class=row><label class=filepick for=up id=uplabel>📁 Choose file</label>
+<input type=file id=up onchange=picked()><span id=upname>No file selected</span>
+<button id=upbtn onclick=upload()>Upload &amp; classify</button></div>
+<p class=muted id=upstatus></p><div id=gate></div></div>
 <script>
-fetch('/api/stats').then(r=>r.json()).then(s=>stats.textContent=s.count+' files indexed · '+s.roots.join(' + '));
+fetch('/api/stats').then(r=>r.json()).then(s=>stats.textContent=s.count.toLocaleString()+' files indexed · '+s.roots.join(' + '));
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let foldDeadline=0;
 async function foldStatus(){try{let f=await fetch('/api/folding').then(r=>r.json());
@@ -263,17 +321,38 @@ setInterval(()=>{if(foldDeadline){let s=Math.max(0,Math.round((foldDeadline-Date
  fold.textContent='⏸️ Folding paused for AI · resumes in '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' if idle'
  +' · search is keyword (CPU), no GPU model loaded yet';if(!s)foldStatus();}},1000);
 foldStatus();setInterval(foldStatus,15000);
-async function go(){out.innerHTML='Searching…';foldStatus();let r=await fetch('/api/search?q='+encodeURIComponent(q.value)).then(r=>r.json());
- out.innerHTML=r.results.map(f=>`<div class=card><b>${esc(f.name)}</b> <span class=muted>${(f.size/1048576).toFixed(1)} MB · ${esc(f.folder)} · ${f.copies} drive cop${f.copies>1?'ies':'y'} · match ${Math.round(f.score*100)}%</span><br><span class=muted>${esc(f.rel)}</span><br>${f.sensitive?'🔒 sensitive folder — download disabled here':'<a href="/api/download?id='+f.id+'">⬇ Download</a>'}</div>`).join('')||'No matches.'}
-async function upload(){let fd=new FormData();fd.append('file',up.files[0]);
- let r=await fetch('/api/upload',{method:'POST',body:fd}).then(r=>r.json());showGate(r)}
+async function go(){out.innerHTML='<p class="muted center">Searching…</p>';foldStatus();
+ let r=await fetch('/api/search?q='+encodeURIComponent(q.value)).then(r=>r.json());
+ out.innerHTML=r.results.map(f=>{let copies=f.copies>1?f.copies+' copies: '+f.drives.join(' + '):'1 copy: '+f.drives.join(' + ');
+  let locs=f.copies>1?'<details><summary>Show all '+f.copies+' locations</summary>'+f.locations.map(l=>
+   '<div class=loc>💾 '+esc(l.drive)+' · '+esc(l.rel)+(l.sensitive?' 🔒':' · <a href="/api/download?id='+l.id+'">⬇ Download this copy</a>')+'</div>').join('')+'</details>':'';
+  return '<div class=card><b>'+esc(f.name)+'</b> <span class=muted>'+(f.size/1048576).toFixed(1)+' MB · '+esc(f.folder)+' · '+copies+' · match '+Math.round(f.score*100)+'%</span><br><span class=muted>'+esc(f.rel)+'</span><br>'
+  +(f.sensitive?'🔒 sensitive folder — download disabled here':'<a href="/api/download?id='+f.id+'">⬇ Download</a>')+locs+'</div>'}).join('')||'<p class="muted center">No matches.</p>'}
+function picked(){let f=up.files[0];
+ upname.textContent=f?f.name+' ('+(f.size/1048576).toFixed(1)+' MB)':'No file selected';
+ upstatus.textContent=f?'Ready — tap Upload & classify.':'';}
+async function upload(){let f=up.files[0];
+ if(!f){upstatus.textContent='Pick a file first — opening the file picker…';up.click();return;}
+ upbtn.disabled=true;gate.innerHTML='';
+ upstatus.textContent='⏳ Uploading '+f.name+' and classifying…';foldStatus();
+ try{let fd=new FormData();fd.append('file',f);
+  let r=await fetch('/api/upload',{method:'POST',body:fd});
+  let j=await r.json();
+  if(!r.ok||j.error)throw new Error(j.error||('upload failed ('+r.status+')'));
+  upstatus.textContent='✅ Uploaded — here is where I think it belongs:';
+  showGate(j);
+ }catch(e){upstatus.textContent='⚠️ Upload failed: '+e.message+' — try again.';}
+ finally{upbtn.disabled=false;}}
 function showGate(r){gate.innerHTML=`<div class=card>🤔 I think <b>${esc(r.name)}</b> belongs in <b>${esc(r.proposed)}</b>
  <span class=muted>(${esc(r.why)}, ${Math.round(r.confidence*100)}% confident)</span><br><br>
- <button onclick="confirm(${r.id},'${r.proposed}')">✅ OK, file it there</button>
+ <div class=row><button onclick="confirm(${r.id},'${r.proposed}')">✅ OK, file it there</button>
  <select id=pick>${r.folders.map(f=>`<option ${f==r.proposed?'selected':''}>${esc(f)}</option>`).join('')}</select>
- <button onclick="confirm(${r.id},pick.value)">File in selected folder</button></div>`}
-async function confirm(id,folder){let r=await fetch('/api/confirm',{method:'POST',headers:{'Content-Type':'application/json'},
- body:JSON.stringify({id,folder})}).then(r=>r.json());gate.innerHTML='<div class=card>'+(r.ok?'✅ Filed to '+r.filed_to:'⚠️ '+r.error)+'</div>'}
+ <button onclick="confirm(${r.id},pick.value)">File in selected folder</button></div></div>`}
+async function confirm(id,folder){gate.innerHTML='<p class="muted center">Filing…</p>';
+ let r=await fetch('/api/confirm',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({id,folder})}).then(r=>r.json());
+ gate.innerHTML='<div class=card>'+(r.ok?'✅ Filed to '+esc(r.filed_to):'⚠️ '+esc(r.error))+'</div>';
+ if(r.ok){up.value='';picked();upstatus.textContent='';}}
 </script></body></html>"""
 
 class H(BaseHTTPRequestHandler):
