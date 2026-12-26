@@ -23,6 +23,16 @@ archive that day; Dan is the only live instance.
 - Version: see VERSION.
 
 ## History
+- v1.5.0 (Dec 26 2026): shared semantic embedding endpoint
+  `POST /api/embed` (local Ollama `all-minilm`, 384-dim) powering Service
+  Launcher meaning-based search ("listen to songs" finds the Jukebox).
+  The folding gate does the full dance: embed request pauses FAH (only a
+  pause it owns; manual pauses untouched), model loads on demand with
+  keep_alive = 5-minute idle window, each request resets the timer, idle
+  expiry explicitly unloads the model then resumes folding; the fail-safe
+  timer unloads too. Model unavailable = 503 with folding untouched.
+  Limits: <=64 texts, <=500 chars each, <=64 KB body. File search stays
+  FTS5 keyword on CPU and never loads the model.
 - v1.0.0 (Dec 19, 2026): built on NUC; moved to Dan Dec 20 after its SSD
   rebuild; 128k files, search/download/upload-gate verified.
 - v1.1.0 (Dec 21, 2026): Dan declared canonical; nightly rescan timer +

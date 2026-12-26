@@ -6,6 +6,17 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.5.0 (Dec 26 2026): shared semantic embedding endpoint POST /api/embed
+backed by local Ollama all-minilm (384-dim, ~74 MB VRAM) for the Service
+Launcher's meaning-based search. The Dec 21 folding gate now does the full
+dance Andrew described: an embed request pauses Dan's FAH GPU folding
+(only if folding was running; a manual pause is never claimed or resumed),
+the model loads on demand with keep_alive = the 5-minute idle window, every
+request resets that timer, and at idle expiry the model is explicitly
+unloaded before folding resumes. No model is loaded at startup or by file
+search; file search itself stays FTS5 keyword on CPU. Input limits:
+<=64 texts, <=500 chars each, <=64 KB body. Ollama is localhost-only; the
+endpoint inherits this app's tailnet-only exposure.
 v1.4.0 (Dec 22 2026): classify-before-upload — filename proposal shown and
 confirmed before any bytes move, then XHR upload with real percent/MB/
 speed/ETA progress streamed to disk; upload activity holds the folding
@@ -37,12 +48,12 @@ loaded yet: search is FTS5 keyword on CPU; the unload hook is ready for the
 semantic upgrade) and folding resumes. Only resumes folding it paused itself;
 a systemd fail-safe timer resumes even if this process dies.
 """
-import os, re, json, sqlite3, hashlib, mimetypes, shutil, subprocess, threading, time
+import os, re, json, sqlite3, hashlib, mimetypes, shutil, subprocess, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/mnt/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
@@ -52,11 +63,14 @@ SKIP_DIRS = {"$RECYCLE.BIN", "System Volume Information", ".git", "__pycache__",
 SENSITIVE = ("13. Important", "14. Product Keys", "02. Counseling")
 
 
-# ---- AI-activity folding gate (Andrew, Dec 21 2026) -----------------------
+# ---- AI-activity folding gate (Andrew, Dec 21 2026; semantic Dec 26) ----
 # A query pauses Dan's FAH GPU folding so AI work gets the GPU; 5 idle
-# minutes later the model unloads and folding resumes. Honest state: search
-# is FTS5 keyword on CPU today, no GPU model is loaded — unload_ai_model()
-# is the hook the semantic upgrade will fill. xmrig CPU mining is untouched.
+# minutes later the model unloads and folding resumes. Since v1.5.0 the
+# model is real: Ollama all-minilm embeddings for Service Launcher
+# semantic search, loaded on demand only (keep_alive = idle window, so
+# Ollama's own expiry and the gate deadline agree), explicitly unloaded
+# at idle expiry before folding resumes. File search stays FTS5 keyword
+# on CPU and never loads the model. xmrig CPU mining is untouched.
 FAH_GATE = os.environ.get("INDEX_FAH_GATE", "1") == "1"
 AI_IDLE_SECONDS = int(os.environ.get("INDEX_AI_IDLE_SECONDS", "300"))
 GATE_STATE = Path(os.environ.get("INDEX_GATE_STATE",
@@ -81,10 +95,78 @@ def fah_paused():
     except Exception:
         return None
 
+EMBED_MODEL = os.environ.get("INDEX_EMBED_MODEL", "all-minilm")
+OLLAMA_URL = os.environ.get("INDEX_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+EMBED_MAX_TEXTS = 64
+EMBED_MAX_CHARS = 500
+EMBED_MAX_BODY = 65536
+_model_probe = {"t": 0, "loaded": None}
+_model_probe_lock = threading.Lock()
+
+def _ollama_json(path, payload=None, timeout=10):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(OLLAMA_URL + path, data=data,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+def model_loaded(force=False):
+    """True/False from Ollama /api/ps (5s cache), None if unreachable."""
+    with _model_probe_lock:
+        if not force and time.time() - _model_probe["t"] < 5:
+            return _model_probe["loaded"]
+    try:
+        ps = _ollama_json("/api/ps", timeout=3)
+        loaded = any(str(m.get("name", "")).split(":")[0] == EMBED_MODEL.split(":")[0]
+                     for m in ps.get("models", []))
+    except Exception:
+        loaded = None
+    with _model_probe_lock:
+        _model_probe.update(t=time.time(), loaded=loaded)
+    return loaded
+
+def embed_available():
+    """Ollama reachable and the embed model pulled — checked BEFORE the
+    folding gate pauses anything, so a dead model never pauses FAH."""
+    try:
+        tags = _ollama_json("/api/tags", timeout=3)
+        return any(str(m.get("name", "")).split(":")[0] == EMBED_MODEL.split(":")[0]
+                   for m in tags.get("models", []))
+    except Exception:
+        return False
+
+def embed_texts(texts):
+    """Embed via local Ollama. keep_alive = the gate idle window, so the
+    model auto-unloads 5 idle minutes after the last request even if this
+    process dies; the gate also unloads explicitly before resuming FAH."""
+    out = _ollama_json("/api/embed",
+                       {"model": EMBED_MODEL, "input": texts,
+                        "keep_alive": f"{AI_IDLE_SECONDS}s"},
+                       timeout=30)
+    vecs = out.get("embeddings") or []
+    if len(vecs) != len(texts) or not vecs or not vecs[0]:
+        raise RuntimeError("ollama returned no embeddings")
+    with _model_probe_lock:
+        _model_probe.update(t=time.time(), loaded=True)
+    return vecs
+
 def unload_ai_model():
-    # No GPU model loaded yet (FTS5 keyword search). Semantic upgrade hooks
-    # its model unload here so the 5-minute idle rule frees VRAM for FAH.
-    print("AI idle: unload hook (no model loaded)", flush=True)
+    # Explicit unload at idle expiry (Andrew's 5-minute rule): only when
+    # Ollama says the model is actually loaded, so we never load-then-
+    # unload a cold model or claim an unload that did not happen.
+    if model_loaded(force=True) is not True:
+        print("AI idle: embed model not loaded, nothing to unload", flush=True)
+        return
+    try:
+        _ollama_json("/api/generate",
+                     {"model": EMBED_MODEL, "prompt": "", "keep_alive": 0},
+                     timeout=15)
+        with _model_probe_lock:
+            _model_probe.update(t=time.time(), loaded=False)
+        print(f"AI idle: {EMBED_MODEL} unloaded", flush=True)
+    except Exception as e:
+        print(f"AI idle: {EMBED_MODEL} unload failed ({e}); "
+              "keep_alive expiry will still free it", flush=True)
 
 def _gate_save():
     try:
@@ -147,6 +229,7 @@ def gate_tick():
                 print("AI idle timeout: FAH folding resumed", flush=True)
 
 def gate_status():
+    loaded = model_loaded()
     with _gate_lock:
         if not _gate["paused_by_us"] and time.time() - _gate["probed"] > 10:
             _gate["probed"] = time.time()
@@ -157,8 +240,11 @@ def gate_status():
                 "fah_paused": _gate["fah_paused"], "resumes_in": left,
                 "idle_seconds": AI_IDLE_SECONDS, "note": _gate["note"],
                 "active_uploads": _gate["active_uploads"],
-                "model_loaded": False,
-                "search": "FTS5 keyword (CPU) — no GPU model loaded yet"}
+                "model": EMBED_MODEL,
+                "model_loaded": loaded,
+                "search": ("file search FTS5 keyword (CPU); semantic "
+                           f"{EMBED_MODEL} loads on demand, unloads after "
+                           f"{max(1, AI_IDLE_SECONDS // 60)} min idle")}
 
 def gate_startup():
     # Recover from a crash/restart mid-pause: if our saved deadline already
@@ -383,10 +469,10 @@ async function foldStatus(){try{let f=await fetch('/api/folding').then(r=>r.json
  fold.textContent=f.active_uploads?'⏸️ Folding paused — upload in progress (idle timer held)'
   :f.paused_by_us?'⏸️ Folding paused for search · resumes after 5:00 idle'
   :(f.fah_paused?'⏸️ Folding paused (not by indexer)':'▶️ Folding running · a query pauses it for search, resumes after 5 min idle')
-  +' · keyword search (CPU) — no GPU model loaded yet; semantic is the next phase';}catch(e){}}
+  +' · file search keyword (CPU) · semantic model loads on demand, unloads after 5 min idle';}catch(e){}}
 setInterval(()=>{if(foldDeadline){let s=Math.max(0,Math.round((foldDeadline-Date.now())/1000));
  fold.textContent='⏸️ Folding paused for search · resumes in '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' if idle'
- +' · keyword search (CPU) — no GPU model loaded yet; semantic is the next phase';if(!s)foldStatus();}},1000);
+ +' · file search keyword (CPU) · semantic model loads on demand, unloads after 5 min idle';if(!s)foldStatus();}},1000);
 foldStatus();setInterval(foldStatus,15000);
 async function go(){out.innerHTML='<p class="muted center">Searching…</p>';foldStatus();
  let r=await fetch('/api/search?q='+encodeURIComponent(q.value)).then(r=>r.json());
@@ -492,7 +578,44 @@ class H(BaseHTTPRequestHandler):
         else: self.send_json({"error": "nope"}, 404)
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path == "/api/upload":
+        if u.path == "/api/embed":
+            length = int(self.headers.get("Content-Length", 0))
+            if length <= 0 or length > EMBED_MAX_BODY:
+                return self.send_json({"ok": False, "error": "body too large"}, 413)
+            try:
+                data = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                return self.send_json({"ok": False, "error": "invalid JSON"}, 400)
+            texts = data.get("texts")
+            if texts is None and isinstance(data.get("text"), str):
+                texts = [data["text"]]
+            if (not isinstance(texts, list) or not texts
+                    or len(texts) > EMBED_MAX_TEXTS
+                    or any(not isinstance(t, str) or not t.strip()
+                           or len(t) > EMBED_MAX_CHARS for t in texts)):
+                return self.send_json(
+                    {"ok": False,
+                     "error": f"texts must be 1-{EMBED_MAX_TEXTS} strings, "
+                              f"each 1-{EMBED_MAX_CHARS} chars"}, 400)
+            if not embed_available():
+                # Model/Ollama down: say so WITHOUT pausing folding.
+                return self.send_json(
+                    {"ok": False, "error": f"embedding model {EMBED_MODEL} unavailable",
+                     "model": EMBED_MODEL, "model_loaded": model_loaded()}, 503)
+            # The dance: pause folding first (gate), then load/embed; each
+            # request resets the 5-minute idle timer; gate_tick unloads
+            # the model and resumes folding at expiry.
+            gate_query()
+            try:
+                vecs = embed_texts(texts)
+            except Exception as e:
+                return self.send_json(
+                    {"ok": False, "error": f"embed failed: {e}",
+                     "model": EMBED_MODEL}, 502)
+            self.send_json({"ok": True, "model": EMBED_MODEL,
+                            "dim": len(vecs[0]), "count": len(vecs),
+                            "embeddings": vecs, "folding": gate_status()})
+        elif u.path == "/api/upload":
             qs2 = parse_qs(u.query)
             name = Path(qs2.get("name", [""])[0]).name
             folder = qs2.get("folder", [""])[0]
