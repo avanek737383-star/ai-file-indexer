@@ -6,6 +6,11 @@ Tailscale Serve HTTPS (fedora.taile72a68.ts.net:8517). Nightly 3:30 AM ET
 systemd user timer rescans + prunes vanished files (v1.1.0, Dec 21 2026).
 Uploads land in staging; classifier proposes a numbered folder; nothing is
 filed until the user clicks OK or picks a folder manually (confirmation gate).
+v1.5.1 (Dec 27 2026): Aero app-ification layout only — in-app name header
+removed (Aero title bar names the app), window-filling two-column desktop
+grid (search/results + upload) with multi-column results that scroll
+inside the panel, single column on phone, and the phone search input no
+longer overflows the right edge. No function/data changes.
 v1.5.0 (Dec 26 2026): shared semantic embedding endpoint POST /api/embed
 backed by local Ollama all-minilm (384-dim, ~74 MB VRAM) for the Service
 Launcher's meaning-based search. The Dec 21 folding gate now does the full
@@ -53,7 +58,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote, unquote
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 ROOTS = [p for p in os.environ.get("INDEX_ROOTS", "/mnt/onetb").split(":") if p]
 DB = os.environ.get("INDEX_DB", str(Path(__file__).parent / "index.db"))
 STAGING = Path(os.environ.get("INDEX_STAGING", str(Path(__file__).parent / "staging")))
@@ -415,14 +420,26 @@ def folders():
 UI = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name=viewport content="width=device-width,initial-scale=1">
 <meta name=color-scheme content="light dark">
 <title>AI File Indexer</title></head><body><style>
-:root{color-scheme:light dark}*{box-sizing:border-box}body{font-family:system-ui;max-width:900px;margin:auto;padding:16px;background:#111;color:#eee}
-h1{text-align:center} .center{text-align:center} .card{background:#1d1d24;padding:14px;border-radius:14px;margin:10px 0}
-.card h3{text-align:center;margin-top:4px}
-input,select,button{font-size:16px;padding:10px;border-radius:10px}
-.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center}
-.row input[type=text],.row input:not([type]){flex:1 1 260px;max-width:520px}
+:root{color-scheme:light dark}*{box-sizing:border-box}
+html,body{height:100%}
+body{font-family:system-ui;margin:0;padding:14px;background:#111;color:#eee;
+ display:flex;flex-direction:column;gap:10px;min-height:100dvh}
+.center{text-align:center}
+.statusbar{display:flex;flex-wrap:wrap;gap:2px 18px;align-items:center;flex:0 0 auto}
+.layout{display:grid;gap:12px;flex:1;min-height:0;grid-template-columns:minmax(0,1fr)}
+.card{background:#1d1d24;padding:16px;border-radius:14px;margin:0;min-width:0}
+.card h3{margin:2px 0 12px;font-size:19px}
+input,select,button{font-size:16px;padding:10px;border-radius:10px;max-width:100%}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.searchrow{flex-wrap:nowrap}
+.searchrow input{flex:1 1 auto;min-width:0;width:100%}
+.searchrow button{flex:0 0 auto}
+.row select{flex:1 1 180px;min-width:0}
 a{color:#9db9ff}.muted{color:#b8b8c2;font-size:13px}
-input,select{background:#2a2a35;color:#eee;border:1px solid #666}
+input,select{background:#2a2a35;color:#eee;border:1px solid #666;min-width:0}
+#out{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));
+ gap:10px;align-content:start;margin-top:12px}
+#out>.card{margin:0}#out>.center{grid-column:1/-1}
 .result{display:flex;align-items:center;gap:12px}
 .result .meta{flex:1;min-width:0;overflow-wrap:anywhere}
 .path{color:#d6d6de;font-size:13px}
@@ -431,17 +448,30 @@ input,select{background:#2a2a35;color:#eee;border:1px solid #666}
 .dlbtn:hover{background:#7d5be0}.dlbtn:focus-visible{outline:3px solid #9db9ff;outline-offset:2px}
 .dlbtn svg{width:26px;height:26px}
 .matchpct{flex:0 0 auto;font-size:26px;font-weight:700;line-height:1;min-width:66px;text-align:right}
-@media(max-width:560px){.matchpct{font-size:22px;min-width:56px}.dlbtn{width:44px;height:44px}}
+@media(max-width:560px){.matchpct{font-size:22px;min-width:56px}.dlbtn{width:44px;height:44px}
+ body{padding:10px}.card{padding:12px}}
+@media(min-width:900px){body{height:100dvh;overflow:hidden}
+ .layout{grid-template-columns:minmax(0,2fr) minmax(330px,1fr)}
+ .layout>.card{display:flex;flex-direction:column;min-height:0;overflow-y:auto}
+ #out{flex:1;min-height:0;overflow-y:auto;padding-right:2px}
+ #out:has(>.center:only-child){align-content:center}
+ .uploadcard>.row{flex:1;flex-direction:column;align-items:stretch;flex-wrap:nowrap}
+ .uploadcard .filepick{flex:1;display:flex;align-items:center;justify-content:center;
+  font-size:20px;border-style:dashed;border-width:2px}
+ .uploadcard #upname{flex:0 0 auto;text-align:center}
+ .uploadcard #upbtn{padding:16px;font-size:18px}}
 button{background:#6d4bd8;color:#fff;border:0;cursor:pointer}
 button:disabled{opacity:.55;cursor:wait}
-.filepick{display:inline-block;background:#2a2a35;color:#eee;border:1px solid #555;
+.filepick{flex:0 0 auto;display:inline-block;background:#2a2a35;color:#eee;border:1px solid #555;
  padding:10px 14px;border-radius:10px;cursor:pointer;font-size:16px}
 .filepick:hover{border-color:#8ab4ff}
 #up{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
-#upname{color:#aaa;font-size:14px;max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#upstatus{text-align:center;margin-top:10px;min-height:1.2em}
-#upbarwrap{display:none;height:18px;background:#2a2a35;border-radius:9px;overflow:hidden;margin:10px auto;max-width:520px}
+#upname{flex:1 1 120px;min-width:0;color:#aaa;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#upbtn{flex:0 0 auto}
+#upstatus{margin-top:10px;min-height:1.2em}
+#upbarwrap{display:none;height:18px;background:#2a2a35;border-radius:9px;overflow:hidden;margin:10px 0;width:100%}
 #upbar{height:100%;width:0;background:#6d4bd8;transition:width .2s}
+#gate .card{margin-top:10px}
 @media(prefers-color-scheme:light){body{background:#f6f6f8;color:#111}.card{background:#fff}
  .muted,#upname{color:#444}.path{color:#333}a{color:#1748b5}
  input,select{background:#fff;color:#111;border-color:#888}
@@ -449,17 +479,18 @@ button:disabled{opacity:.55;cursor:wait}
  .dlbtn{background:#5b3dc4;color:#fff}.dlbtn:hover{background:#6d4bd8}
  .dlbtn:focus-visible{outline-color:#1748b5}}
 </style>
-<h1>🗂️ AI File Indexer <span class=muted>v__V__</span></h1>
-<p class="muted center" id=stats>Loading index…</p><p class="muted center" id=fold>Checking folding status…</p>
-<div class=card><h3>Find a file</h3>
-<div class=row><input id=q size=40 placeholder="e.g. super bass, fishbeck pdf, xp drivers" onkeydown="if(event.key==='Enter')go()">
+<div class=statusbar><span class=muted id=stats>Loading index…</span><span class=muted id=fold>Checking folding status…</span></div>
+<main class=layout>
+<section class="card searchcard"><h3>Find a file</h3>
+<div class="row searchrow"><input id=q placeholder="e.g. super bass, fishbeck pdf, xp drivers" onkeydown="if(event.key==='Enter')go()">
 <button onclick=go()>Search</button></div>
-<div id=out></div></div>
-<div class=card><h3>Add a file (auto-sort)</h3>
+<div id=out><p class="muted center">Search results will appear here.</p></div></section>
+<section class="card uploadcard"><h3>Add a file (auto-sort)</h3>
 <div class=row><label class=filepick for=up id=uplabel>📁 Choose file</label>
 <input type=file id=up onchange=picked()><span id=upname>No file selected</span>
 <button id=upbtn onclick=classifyFirst()>Classify &amp; upload</button></div>
-<p class=muted id=upstatus></p><div id=upbarwrap><div id=upbar></div></div><div id=gate></div></div>
+<p class=muted id=upstatus></p><div id=upbarwrap><div id=upbar></div></div><div id=gate></div></section>
+</main>
 <script>
 fetch('/api/stats').then(r=>r.json()).then(s=>stats.textContent=s.count.toLocaleString()+' files indexed · '+s.roots.join(' + '));
 const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

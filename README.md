@@ -23,6 +23,10 @@ archive that day; Dan is the only live instance.
 - Version: see VERSION.
 
 ## History
+- v1.5.1 (Dec 27 2026): Aero app-ification layout only — in-app name
+  header removed, window-filling two-column desktop grid with
+  multi-column results scrolling inside the panel, single column on
+  phone, phone search input overflow fixed. No function/data changes.
 - v1.5.0 (Dec 26 2026): shared semantic embedding endpoint
   `POST /api/embed` (local Ollama `all-minilm`, 384-dim) powering Service
   Launcher meaning-based search ("listen to songs" finds the Jukebox).

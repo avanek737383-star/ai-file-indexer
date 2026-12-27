@@ -4,7 +4,7 @@ os.makedirs(os.path.join(onetb,'05. Backups'))
 with open(os.path.join(onetb,'05. Backups','angels on high.mp3'),'wb') as f: f.write(b'x'*100)
 os.environ.update(INDEX_ROOTS=onetb, INDEX_FILE_ROOT=onetb, INDEX_DB=os.path.join(tmp,'i.db'),
  INDEX_STAGING=os.path.join(tmp,'staging'), INDEX_FAH_GATE='0', PORT='18517')
-sys.path.insert(0,'/tmp/indexer'); import app
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')); import app
 from http.server import ThreadingHTTPServer
 app.init_db(); app.scan()
 # insert fake onefive row to prove search excludes it

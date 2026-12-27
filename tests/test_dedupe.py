@@ -14,15 +14,15 @@ for root,rel,name,size in rows:
 c.execute("INSERT INTO files_fts(files_fts) VALUES('rebuild')"); c.commit()
 r=app.search("Super bass")
 assert len(r)==1, r
-assert r[0]["copies"]==3 and r[0]["drives"]==["ONEFIVE","ONETB"], r[0]
+assert r[0]["copies"]==1 and r[0]["drives"]==["ONETB"], r[0]  # ONETB-only since v1.4.0
 assert "TRNSFR" not in r[0]["rel"] and r[0]["root"]=="/mnt/onetb"
-assert len(r[0]["locations"])==3
+assert len(r[0]["locations"])==1
 html=app.UI
 for needle in ["text-align:center","filepick","up.click()","Uploading","upstatus",
-               "dlbtn","matchpct","paused for search","no GPU model loaded yet","aria-label=\"Download ","prefers-color-scheme:light",
+               "dlbtn","matchpct","paused for search","semantic model loads on demand","aria-label=\"Download ","prefers-color-scheme:light",
                "color-scheme:light dark","name=color-scheme","#1748b5","class=path"]:
     assert needle in html, needle
 for gone in ["Show all","locations</summary>","Keyword search (CPU) for now","copies:",
              "⬇ Download","· match ","paused for AI","copies: ONEFIVE"]:
     assert gone not in html, gone
-print("tests pass: dedupe 3->1, ONETB primary, download icon button, auto light/dark, centered UI")
+print("tests pass: ONETB-only search, ONETB primary, download icon button, auto light/dark")
